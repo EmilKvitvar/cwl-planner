@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CWL Planner</title>
+<style>
+  :root{
+    --bg:#0e1217; --panel:#161c25; --panel2:#1d2530; --line:#2a3340;
+    --text:#e7edf5; --muted:#8a97a8; --faint:#5e6a7a;
+    --gold:#e8b04b; --gold-dim:#6a531f; --green:#3fae7a; --red:#d9694f; --blue:#6f97c4;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:14px}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .wrap{max-width:1180px;margin:0 auto;padding:22px 20px 80px}
+  .eyebrow{font-size:11px;letter-spacing:2px;text-transform:uppercase;color:var(--faint);font-weight:700}
+  h1{font-size:28px;font-weight:800;letter-spacing:-.5px;margin:4px 0 2px}
+  .sub{color:var(--muted);margin:0 0 18px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--muted);padding:7px 11px}
+  button:hover{border-color:var(--faint)}
+  button.primary{color:var(--gold);border-color:var(--gold-dim);background:rgba(232,176,75,.10)}
+  button.active{color:var(--gold);border-color:var(--gold);background:rgba(232,176,75,.14)}
+  button.sm{padding:3px 8px;font-size:12px;border-radius:6px}
+  button:disabled{opacity:.4;cursor:default}
+  input,select{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+  input::placeholder{color:var(--faint)}
+  input[type=range]{padding:0;accent-color:var(--gold)}
+  .banner{border-radius:10px;padding:12px 14px;margin-bottom:16px;font-size:13.5px}
+  .banner.err{background:rgba(217,105,79,.12);border:1px solid var(--red);color:#f0b9ac}
+  .banner.info{background:rgba(111,151,196,.10);border:1px solid #34506f;color:#bcd0e6}
+  table{width:100%;border-collapse:collapse}
+  th{text-align:left;color:var(--faint);font-size:11px;letter-spacing:1px;text-transform:uppercase;font-weight:700;padding:6px 8px;border-bottom:1px solid var(--line)}
+  td{padding:6px 8px;border-bottom:1px solid rgba(42,51,64,.5);vertical-align:middle}
+  tr.off td{opacity:.42}
+  .pill{display:inline-block;font-size:11px;border-radius:6px;padding:2px 7px;border:1px solid var(--line)}
+  .seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+  .seg button{border:none;border-radius:0;border-left:1px solid var(--line);background:transparent;padding:4px 8px;font-size:12px}
+  .seg button:first-child{border-left:none}
+  .seg button.on{background:rgba(232,176,75,.16);color:var(--gold)}
+  .seg.bad button.on{background:rgba(217,105,79,.16);color:var(--red)}
+  .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+  .clan{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px}
+  .toggle{width:38px;height:22px;border-radius:999px;border:none;position:relative;flex:0 0 auto;padding:0}
+  .knob{position:absolute;top:2px;width:18px;height:18px;border-radius:999px;background:#fff;transition:left .15s}
+  .roster-line{display:flex;gap:8px;align-items:center;font-size:13px;padding:2px 0}
+  /* War-map backdrop: one faint dark terrain image behind the lineup diagram (scales to any war size) */
+  .mapbg{position:relative;border-radius:10px;overflow:hidden;border:1px solid var(--line)}
+  .mapbg::before{content:"";position:absolute;inset:0;background:url('/th/warmap-bg.png') center/cover;opacity:.22;filter:saturate(.8)}
+  .mapbg > svg{position:relative;display:block}
+  .muted{color:var(--muted)} .faint{color:var(--faint)} .gold{color:var(--gold)} .green{color:var(--green)} .red{color:var(--red)}
+  .right{margin-left:auto}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script type="text/babel">
+const {useState,useEffect,useMemo,useRef} = React;
+
+const uid = () => Math.random().toString(36).slice(2,9);
+const cleanTag = t => { let s=String(t||"").trim().toUpperCase().replace(/\s+/g,""); if(s && !s.startsWith("#")) s="#"+s; return s; };
+const heroSum = (heroes=[]) => heroes.filter(h=>h.village==="home").reduce((a,h)=>a+(h.level||0),0);
+const clip = (s,n)=> s.length>n ? s.slice(0,n-1)+"…" : s;
+const thColor = th => th>=18?"#e8b04b": th===17?"#d98c4f": th===16?"#6f97c4":"#8a97a8";
+
+let WEIGHTS = { balance:0.6, relPen:0.6 };
+function valueOf(p){
+  const thScore = (p.th-13)*10 + Math.min(20,(p.heroes||0)/15);
+  let ratingScore = thScore;
+  if(p.off){
+    let base = p.off*25 + (p.diff==="up"?15 : p.diff==="down"?-10 : 0);
+    const disc = p.disc==="solid"?1 : p.disc==="ok"?0.85 : p.disc==="flaky"?(1-0.55*WEIGHTS.relPen) : 0.92;
+    ratingScore = Math.max(0, base*disc);
+  }
+  return (1-WEIGHTS.balance)*thScore + WEIGHTS.balance*ratingScore + (p.th||0)*0.05;
+}
+const byVal=(a,b)=>valueOf(b)-valueOf(a);
+
+const STRATS = [
+  {id:"stack", label:"Stack main", desc:"Best players concentrate in the main clan up to its roster size. Anyone past capacity is cut."},
+  {id:"balanced", label:"Balanced", desc:"Main clan is loaded first, then remaining players are shared evenly between the lower clans."},
+  {id:"spread", label:"Spread participation", desc:"Every clan reaches its minimum first, then everyone available is squeezed in so the most people get war."},
+];
+
+function orderClan(c, list){
+  const fStart=list.filter(p=>p.state==="locked"&&p.lockRole==="start").sort(byVal);
+  const fBench=list.filter(p=>p.state==="locked"&&p.lockRole==="bench").sort(byVal);
+  const locked=new Set([...fStart,...fBench]);
+  const autos=list.filter(p=>!locked.has(p)).sort(byVal);
+  const slots=Math.max(0,c.format-fStart.length);
+  const starters=[...fStart,...autos.slice(0,slots)].sort(byVal);
+  const bench=[...autos.slice(slots),...fBench].sort(byVal);
+  return {starters,bench,ordered:[...starters,...bench]};
+}
+function distribute(clans, players, strategy){
+  const order = clans.map(c=>({...c, min:c.format, target:c.format+c.bench}));
+  const byId = Object.fromEntries(order.map(c=>[c.id,c]));
+  const roster = {}; order.forEach(c=>roster[c.id]=[]);
+  const avail = players.filter(p=>p.state!=="unavailable");
+  avail.filter(p=>p.state==="locked" && byId[p.lockClan]).forEach(p=>roster[p.lockClan].push(p));
+  const pool = avail.filter(p=>!(p.state==="locked" && byId[p.lockClan])).sort(byVal);
+  const take = c => { const p=pool.shift(); if(p) roster[c.id].push(p); };
+  const seq  = (list,cap)=>{ for(const c of list) while(roster[c.id].length<cap(c)&&pool.length) take(c); };
+  const round= (list,cap)=>{ let go=true; while(go&&pool.length){ go=false; for(const c of list){ if(roster[c.id].length<cap(c)&&pool.length){take(c);go=true;} } } };
+  const min=c=>c.min, target=c=>c.target, cap50=()=>50;
+  const main = order[0]?[order[0]]:[], subs=order.slice(1);
+  if(strategy==="stack"){ seq(order,min); seq(order,target); }
+  else if(strategy==="balanced"){ seq(main,min); round(subs,min); seq(main,target); round(subs,target); }
+  else { round(order,min); round(order,cap50); }
+  const assign={}; order.forEach(c=>assign[c.id]=orderClan(c,roster[c.id]));
+  return {order, assign, unassigned: pool.slice()};
+}
+
+function Toggle({on,onClick,disabled}){
+  return <button className="toggle" onClick={onClick} disabled={disabled} aria-pressed={on}
+    style={{background:on?"var(--green)":"var(--line)",opacity:disabled?.5:1}}>
+    <span className="knob" style={{left:on?18:2}} /></button>;
+}
+function Seg({value,options,onChange,bad}){
+  return <span className={"seg"+(bad?" bad":"")}>
+    {options.map(o=>(<button key={o.v} className={value===o.v?"on":""} onClick={()=>onChange(value===o.v?"":o.v)}>{o.l}</button>))}
+  </span>;
+}
+
+// TH images we ship live in /th (th12.webp … th18.webp). Others fall back to the number.
+const TH_IMG_MIN=12, TH_IMG_MAX=18;
+const thImg = th => (th>=TH_IMG_MIN && th<=TH_IMG_MAX) ? `/th/th${th}.webp` : null;
+
+function WarSlope({clanName, clanTag, starters}){
+  if(!starters.length) return null;
+  const W=620, top=26, step=66, plateW=196, plateH=54, img=44;
+  const H = top + starters.length*step + 10;
+  const cxL=205, cxR=415;
+  const nodes = starters.map((p,i)=>({x:i%2?cxR:cxL, y:top+i*step+plateH/2, p, i}));
+  const ct = cleanTag(clanTag);
+  return (
+    <div style={{marginBottom:20}}>
+      <div style={{fontWeight:700,marginBottom:6}}>{clanName} <span className="faint mono" style={{fontWeight:400,fontSize:12}}>· {starters.length} starters</span></div>
+      <div className="mapbg">
+      <svg viewBox={`0 0 ${W} ${H}`} width="100%" style={{maxWidth:W}}>
+        <polyline points={nodes.map(n=>`${n.x},${n.y}`).join(" ")} fill="none" stroke="#3a4150" strokeWidth="2" strokeDasharray="2 7" strokeLinecap="round"/>
+        {nodes.map(n=>{
+          const col=thColor(n.p.th), px=n.x-plateW/2, py=n.y-plateH/2;
+          const moving = cleanTag(n.p.clanTag)!==ct;
+          const src = thImg(n.p.th);
+          return <g key={n.p.tag}>
+            <text x={px-15} y={n.y+4} fontSize="12" fill="#5e6a7a" textAnchor="middle" fontFamily="monospace">{n.i+1}</text>
+            <rect x={px} y={py} width={plateW} height={plateH} rx="9" fill="#1d2530" stroke={col} strokeWidth="1.5"/>
+            <rect x={px} y={py} width="6" height={plateH} fill={col}/>
+            {src
+              ? <image href={src} x={px+11} y={py+(plateH-img)/2} width={img} height={img} preserveAspectRatio="xMidYMid meet"/>
+              : <><text x={px+33} y={n.y-3} fontSize="10" fill="#8a97a8" textAnchor="middle">TH</text>
+                  <text x={px+33} y={n.y+14} fontSize="17" fill={col} textAnchor="middle" fontWeight="700" fontFamily="monospace">{n.p.th}</text></>}
+            <text x={px+64} y={src?n.y-1:n.y-4} fontSize="14" fill="#e7edf5" fontWeight="600">{clip(n.p.name,16)}</text>
+            {!src && <text x={px+64} y={n.y+12} fontSize="11" fill={col} fontFamily="monospace" fontWeight="700">TH{n.p.th}</text>}
+            <text x={px+64} y={src?n.y+15:n.y+25} fontSize="10" fill={moving?"#e8b04b":"#5e6a7a"}>{moving?"move in":"in clan"}</text>
+          </g>;
+        })}
+      </svg>
+      </div>
+    </div>
+  );
+}
+
+async function api(path, adminPw){
+  const r = await fetch(path, { headers: adminPw ? {"x-admin-password":adminPw} : {} });
+  const data = await r.json().catch(()=>({}));
+  if(!r.ok) throw Object.assign(new Error(data.message||r.statusText), {code:data.error, status:r.status});
+  return data;
+}
+const playerFromApi = d => ({ tag:d.tag, name:d.name, th:d.townHallLevel||0, heroes:heroSum(d.heroes),
+  clanName:d.clan?.name||"", clanTag:d.clan?.tag||"" });
+async function runPool(items, n, fn, onTick){
+  const q=[...items]; let done=0;
+  const work=async()=>{ while(q.length){ const it=q.shift(); try{ await fn(it); }catch(e){} done++; onTick&&onTick(done); } };
+  await Promise.all(Array.from({length:Math.min(n,items.length)},work));
+}
+const normalize = p => p.state==="locked" && !p.lockRole ? {...p, lockRole:"start"} : p;
+
+const DEFAULT_CLANS = [
+  {id:"a", name:"A-team", tag:"", format:15, bench:5},
+  {id:"b", name:"B-team", tag:"", format:15, bench:5},
+];
+
+function App(){
+  const [clans,setClans] = useState(DEFAULT_CLANS);
+  const [players,setPlayers] = useState([]);
+  const [strategy,setStrategy] = useState("balanced");
+  const [weights,setWeights] = useState({balance:60, relPen:60});
+  const [err,setErr] = useState("");
+  const [busy,setBusy] = useState("");
+  const [tagInput,setTagInput] = useState("");
+  const [isAdmin,setIsAdmin] = useState(false);
+  const [adminPw,setAdminPw] = useState("");
+  const [pwInput,setPwInput] = useState("");
+  const [saveState,setSaveState] = useState("");
+  const fileRef = useRef();
+  const loaded = useRef(false);
+  const saveTimer = useRef();
+
+  WEIGHTS = { balance:weights.balance/100, relPen:weights.relPen/100 };
+
+  useEffect(()=>{
+    const pw = sessionStorage.getItem("cwl-admin");
+    if(pw){ setAdminPw(pw); setIsAdmin(true); }
+    fetch("/api/state").then(r=>r.json()).then(d=>{
+      if(d.state){
+        setClans(d.state.clans||DEFAULT_CLANS);
+        setPlayers((d.state.players||[]).map(normalize));
+        setStrategy(d.state.strategy||"balanced");
+        if(d.state.weights) setWeights(d.state.weights);
+      }
+      loaded.current = true;
+    }).catch(()=>{ loaded.current = true; });
+  },[]);
+
+  // auto-save (admin only) when state changes
+  useEffect(()=>{
+    if(!loaded.current || !isAdmin || !adminPw) return;
+    clearTimeout(saveTimer.current);
+    setSaveState("saving");
+    saveTimer.current = setTimeout(async ()=>{
+      try{
+        const r = await fetch("/api/state",{method:"POST",
+          headers:{"Content-Type":"application/json","x-admin-password":adminPw},
+          body:JSON.stringify({state:{clans,players,strategy,weights}})});
+        setSaveState(r.ok?"saved":"failed");
+      }catch{ setSaveState("failed"); }
+    }, 700);
+  },[clans,players,strategy,weights,isAdmin,adminPw]);
+
+  const result = useMemo(()=>distribute(clans,players,strategy),[clans,players,strategy,weights]);
+  const clanTags = clans.map(c=>cleanTag(c.tag)).filter(Boolean);
+  const availCount = players.filter(p=>p.state!=="unavailable").length;
+  const configTags = new Set(clanTags);
+  const clanName = id => clans.find(c=>c.id===id)?.name || "";
+
+  const editClan=(id,patch)=>setClans(cs=>cs.map(c=>c.id===id?{...c,...patch}:c));
+  const moveClan=(i,d)=>setClans(cs=>{const j=i+d; if(j<0||j>=cs.length)return cs; const n=[...cs]; [n[i],n[j]]=[n[j],n[i]]; return n;});
+  const addClan=()=>setClans(cs=>[...cs,{id:uid(),name:"Clan "+(cs.length+1),tag:"",format:15,bench:5}]);
+  const removeClan=id=>{ setClans(cs=>cs.filter(c=>c.id!==id)); setPlayers(ps=>ps.map(p=>p.lockClan===id?{...p,state:"auto",lockClan:null,lockRole:undefined}:p)); };
+  const editPlayer=(tag,patch)=>setPlayers(ps=>ps.map(p=>p.tag===tag?{...p,...patch}:p));
+  const removePlayer=tag=>setPlayers(ps=>ps.filter(p=>p.tag!==tag));
+  const setAllAvail=(v)=>setPlayers(ps=>ps.map(p=>({...p,state:v?"auto":"unavailable"})));
+  const upsert=(incoming)=>setPlayers(ps=>{
+    const map=Object.fromEntries(ps.map(p=>[p.tag,p]));
+    for(const np of incoming){
+      const ex=map[np.tag];
+      map[np.tag]= ex ? {...ex, name:np.name, th:np.th, heroes:np.heroes, clanName:np.clanName, clanTag:np.clanTag}
+                      : {...np, state:"auto", lockClan:null, lockRole:undefined, off:0, diff:"", disc:""};
+    }
+    return Object.values(map);
+  });
+
+  async function login(){
+    try{
+      const r = await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pwInput})});
+      if(r.ok){ setAdminPw(pwInput); setIsAdmin(true); sessionStorage.setItem("cwl-admin",pwInput); setPwInput(""); setErr(""); }
+      else setErr("Wrong password.");
+    }catch{ setErr("Login failed."); }
+  }
+  function logout(){ setIsAdmin(false); setAdminPw(""); sessionStorage.removeItem("cwl-admin"); setSaveState(""); }
+
+  async function addByTag(){
+    const t=cleanTag(tagInput); if(!t) return;
+    setErr(""); setBusy("Fetching "+t+"…");
+    try{ upsert([playerFromApi(await api("/api/player/"+encodeURIComponent(t), adminPw))]); setTagInput(""); }
+    catch(e){ setErr(apiMsg(e,"player "+t)); } finally{ setBusy(""); }
+  }
+  async function importFromClans(){
+    if(!clanTags.length){ setErr("Add a clan tag to a clan card first, then import."); return; }
+    setErr("");
+    try{
+      let tags=[];
+      for(const ct of clanTags){
+        setBusy("Reading members of "+ct+"…");
+        const data=await api("/api/clan/"+encodeURIComponent(ct)+"/members", adminPw);
+        tags.push(...(data.items||data.memberList||[]).map(m=>m.tag));
+      }
+      tags=[...new Set(tags)];
+      const fetched=[];
+      await runPool(tags,4, async tag=>{ fetched.push(playerFromApi(await api("/api/player/"+encodeURIComponent(tag), adminPw))); },
+        n=>setBusy(`Fetching player stats… ${n}/${tags.length}`));
+      upsert(fetched); setBusy("");
+    }catch(e){ setErr(apiMsg(e,"clan import")); setBusy(""); }
+  }
+  function apiMsg(e,what){
+    if(e.status===401) return "Not authorized — log in as admin first.";
+    if(e.code==="missing_token") return "Server has no API token set (COC_TOKEN).";
+    if(e.status===404) return `Not found: ${what}. Double-check the tag.`;
+    if(e.status===403) return "API rejected the request (403). Check the token, IP 45.79.218.79, and that COC_BASE points to cocproxy.royaleapi.dev.";
+    return `Couldn’t load ${what}: ${e.message}`;
+  }
+  function exportFile(){
+    const blob=new Blob([JSON.stringify({clans,players,strategy,weights},null,2)],{type:"application/json"});
+    const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="cwl-planner-backup.json"; a.click();
+  }
+  function importFile(e){
+    const f=e.target.files?.[0]; if(!f) return;
+    const r=new FileReader();
+    r.onload=()=>{ try{ const s=JSON.parse(r.result); if(s.clans) setClans(s.clans); if(s.players) setPlayers(s.players.map(normalize)); if(s.strategy) setStrategy(s.strategy); if(s.weights) setWeights(s.weights); setErr(""); }catch{ setErr("That file isn’t a valid backup."); } };
+    r.readAsText(f); e.target.value="";
+  }
+
+  const sortedPlayers = useMemo(()=>[...players].sort(byVal),[players,weights]);
+  const assignVal = p => p.state==="locked" ? ((p.lockRole==="bench"?"B:":"S:")+p.lockClan) : p.state;
+  const saveLabel = saveState==="saving"?"Saving…":saveState==="saved"?"Saved":saveState==="failed"?"Save failed":"";
+
+  return (
+    <div className="wrap">
+      <div className="row">
+        <div>
+          <div className="eyebrow">Clan War League · roster planner</div>
+          <h1>CWL Planner</h1>
+        </div>
+        <div className="right row" style={{gap:8}}>
+          {saveLabel && <span className="faint" style={{fontSize:12}}>{saveLabel}</span>}
+          {isAdmin
+            ? <><span className="pill" style={{borderColor:"var(--gold-dim)",color:"var(--gold)"}}>Admin</span><button className="sm" onClick={logout}>Log out</button></>
+            : <><span className="pill muted">Guest view</span>
+                <input type="password" placeholder="Admin password" value={pwInput} onChange={e=>setPwInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&login()} style={{width:140}}/>
+                <button className="sm" onClick={login}>Log in</button></>}
+        </div>
+      </div>
+      <p className="sub">{isAdmin?"Pull your clans, mark who’s in, rate the ones that matter, and get a move list before sign-up closes.":"The clan’s CWL setup — read only. Log in as admin to edit."}</p>
+
+      {err && <div className="banner err">{err}</div>}
+      {busy && <div className="banner info">{busy}</div>}
+
+      {isAdmin && <div className="panel">
+        <div className="row" style={{marginBottom:12}}>
+          <button className="primary" onClick={importFromClans} disabled={!!busy}>↻ Import / refresh from clans</button>
+          <div className="row" style={{gap:6}}>
+            <input placeholder="#PLAYERTAG" value={tagInput} onChange={e=>setTagInput(e.target.value)} onKeyDown={e=>e.key==="Enter"&&addByTag()} style={{width:140}}/>
+            <button onClick={addByTag} disabled={!!busy}>+ Add player</button>
+          </div>
+          <div className="row right" style={{gap:6}}>
+            <button className="sm" onClick={exportFile}>Export</button>
+            <button className="sm" onClick={()=>fileRef.current.click()}>Import file</button>
+            <input ref={fileRef} type="file" accept="application/json" onChange={importFile} style={{display:"none"}}/>
+          </div>
+        </div>
+        <div className="eyebrow" style={{marginBottom:8}}>Auto-fill strategy <span className="faint">(locked players are placed regardless)</span></div>
+        <div className="row" style={{marginBottom:8}}>
+          {STRATS.map(s=><button key={s.id} className={strategy===s.id?"active":""} onClick={()=>setStrategy(s.id)}>{s.label}</button>)}
+        </div>
+        <p className="muted" style={{margin:"0 0 14px",fontSize:13}}>{STRATS.find(s=>s.id===strategy).desc}</p>
+        <div className="eyebrow" style={{marginBottom:10}}>Scoring weights</div>
+        <div className="row" style={{gap:24}}>
+          <label style={{fontSize:12}} className="muted"><div>Trust ratings vs Town Hall <span className="mono faint">({weights.balance}%)</span></div>
+            <input type="range" min="0" max="100" value={weights.balance} style={{width:200}} onChange={e=>setWeights(w=>({...w,balance:+e.target.value}))}/>
+            <div className="faint" style={{fontSize:11}}>left = trust TH+heroes · right = trust your ratings</div></label>
+          <label style={{fontSize:12}} className="muted"><div>Reliability penalty <span className="mono faint">({weights.relPen}%)</span></div>
+            <input type="range" min="0" max="100" value={weights.relPen} style={{width:200}} onChange={e=>setWeights(w=>({...w,relPen:+e.target.value}))}/>
+            <div className="faint" style={{fontSize:11}}>how hard “flaky” drags a player down</div></label>
+        </div>
+      </div>}
+
+      <div className="panel">
+        <div className="row" style={{marginBottom:12}}>
+          <div className="eyebrow">Clans — top = main</div>
+          {isAdmin && <button className="sm right" onClick={addClan}>+ clan</button>}
+        </div>
+        <div className="grid">
+          {result.order.map((c,i)=>{
+            const a=result.assign[c.id], n=a.ordered.length, starters=a.starters.length;
+            const under=n<c.format, overStart=starters>c.format, over=n>50;
+            const col = i===0?"var(--gold)":"var(--blue)";
+            return (
+              <div className="clan" key={c.id} style={{borderLeft:"3px solid "+col}}>
+                <div className="row" style={{marginBottom:8}}>
+                  <span className="mono" style={{color:col,fontWeight:700,fontSize:12}}>{i===0?"MAIN":"T"+(i+1)}</span>
+                  {isAdmin
+                    ? <input value={c.name} onChange={e=>editClan(c.id,{name:e.target.value})} style={{flex:1,minWidth:0,border:"none",background:"transparent",fontWeight:600,fontSize:15}}/>
+                    : <span style={{flex:1,fontWeight:600,fontSize:15}}>{c.name}</span>}
+                  {isAdmin && <div className="row right" style={{gap:4}}>
+                    <button className="sm" onClick={()=>moveClan(i,-1)} disabled={i===0}>↑</button>
+                    <button className="sm" onClick={()=>moveClan(i,1)} disabled={i===result.order.length-1}>↓</button>
+                    <button className="sm" style={{color:"var(--red)"}} onClick={()=>removeClan(c.id)}>✕</button>
+                  </div>}
+                </div>
+                {isAdmin && <input placeholder="#CLANTAG" value={c.tag} onChange={e=>editClan(c.id,{tag:e.target.value})} className="mono" style={{width:"100%",marginBottom:8,fontSize:13}}/>}
+                <div className="row" style={{gap:12,marginBottom:8}}>
+                  {isAdmin
+                    ? <><label className="muted" style={{fontSize:12}}>Format&nbsp;
+                        <select value={c.format} onChange={e=>editClan(c.id,{format:+e.target.value})}><option value={15}>15v15</option><option value={30}>30v30</option></select></label>
+                      <label className="muted" style={{fontSize:12}}>Bench&nbsp;
+                        <button className="sm" onClick={()=>editClan(c.id,{bench:Math.max(0,c.bench-1)})}>−</button>
+                        <span className="mono" style={{padding:"0 6px"}}>{c.bench}</span>
+                        <button className="sm" onClick={()=>editClan(c.id,{bench:c.bench+1})}>+</button></label></>
+                    : <span className="muted" style={{fontSize:12}}>{c.format}v{c.format} · bench {c.bench}</span>}
+                </div>
+                <div className="mono" style={{fontSize:13}}>
+                  <span className={under?"red":"green"}>Fields {Math.min(starters,c.format)}/{c.format}</span>
+                  <span className="faint"> · Bench {a.bench.length} · Total {n}</span>
+                </div>
+                {under && <div className="red" style={{fontSize:12,marginTop:4}}>Understaffed — needs {c.format-n} more.</div>}
+                {overStart && <div className="red" style={{fontSize:12,marginTop:4}}>Too many forced starters — {starters-c.format} over.</div>}
+                {over && <div className="red" style={{fontSize:12,marginTop:4}}>Over the 50-member cap.</div>}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {isAdmin && <div className="panel">
+        <div className="row" style={{marginBottom:12}}>
+          <div className="eyebrow">Players · <span className="green mono">{availCount}</span><span className="faint"> / {players.length} available</span></div>
+          <div className="row right" style={{gap:6}}>
+            <button className="sm" onClick={()=>setAllAvail(true)}>all on</button>
+            <button className="sm" onClick={()=>setAllAvail(false)}>all off</button>
+          </div>
+        </div>
+        {players.length===0
+          ? <p className="muted">No players yet. Add a clan tag above and hit <b>Import from clans</b>, or add players one by one.</p>
+          : <div style={{overflowX:"auto"}}>
+          <table>
+            <thead><tr><th>In</th><th>Player</th><th>Now in</th><th>Assign</th><th>Floor★</th><th>Vs base</th><th>Shows up</th><th>Value</th><th></th></tr></thead>
+            <tbody>
+              {sortedPlayers.map(p=>{
+                const inFamily = !p.clanTag || configTags.has(cleanTag(p.clanTag));
+                return (
+                  <tr key={p.tag} className={p.state==="unavailable"?"off":""}>
+                    <td><Toggle on={p.state!=="unavailable"} onClick={()=>editPlayer(p.tag,{state:p.state==="unavailable"?"auto":"unavailable"})}/></td>
+                    <td><div style={{fontWeight:600}}>{p.name}</div><div className="faint mono" style={{fontSize:11}}>{p.tag} · TH{p.th} · H{p.heroes}</div></td>
+                    <td style={{fontSize:12}} className={inFamily?"muted":"red"}>{p.clanName||"—"}{!inFamily&&" (left)"}</td>
+                    <td><select value={assignVal(p)} onChange={e=>{const v=e.target.value;
+                          if(v.startsWith("S:")) editPlayer(p.tag,{state:"locked",lockClan:v.slice(2),lockRole:"start"});
+                          else if(v.startsWith("B:")) editPlayer(p.tag,{state:"locked",lockClan:v.slice(2),lockRole:"bench"});
+                          else editPlayer(p.tag,{state:"auto",lockClan:null,lockRole:undefined});}}>
+                        <option value="auto">Auto</option>
+                        {clans.map(c=><option key={"s"+c.id} value={"S:"+c.id}>▶ {c.name} (start)</option>)}
+                        {clans.map(c=><option key={"b"+c.id} value={"B:"+c.id}>⏸ {c.name} (bench)</option>)}
+                      </select></td>
+                    <td><Seg value={p.off} bad={p.off===1} options={[{v:1,l:"1"},{v:2,l:"2"},{v:3,l:"3"}]} onChange={v=>editPlayer(p.tag,{off:v||0})}/></td>
+                    <td><Seg value={p.diff} options={[{v:"down",l:"↓"},{v:"mirror",l:"="},{v:"up",l:"↑"}]} onChange={v=>editPlayer(p.tag,{diff:v})}/></td>
+                    <td><Seg value={p.disc} options={[{v:"solid",l:"solid"},{v:"ok",l:"ok"},{v:"flaky",l:"flaky"}]} bad={p.disc==="flaky"} onChange={v=>editPlayer(p.tag,{disc:v})}/></td>
+                    <td className="mono" style={{color:valueOf(p)>=55?"var(--gold)":valueOf(p)<30?"var(--red)":"var(--text)"}}>{Math.round(valueOf(p))}</td>
+                    <td><button className="sm" onClick={()=>removePlayer(p.tag)}>✕</button></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>}
+      </div>}
+
+      <div className="panel">
+        <div className="eyebrow" style={{marginBottom:14}}>Lineup</div>
+        {result.order.every(c=>result.assign[c.id].starters.length===0)
+          ? <p className="muted" style={{fontSize:13}}>No lineup yet.</p>
+          : <div style={{display:"grid",gap:"16px 24px",gridTemplateColumns:"repeat(2,minmax(0,1fr))"}}>
+            {result.order.map(c=>(
+              <WarSlope key={c.id} clanName={c.name} clanTag={c.tag} starters={result.assign[c.id].starters}/>
+            ))}
+          </div>}
+      </div>
+
+      <div className="panel">
+        <div className="eyebrow" style={{marginBottom:14}}>Proposed setup</div>
+        <div className="grid" style={{marginBottom:18}}>
+          {result.order.map((c,i)=>{
+            const a=result.assign[c.id], col=i===0?"var(--gold)":"var(--blue)";
+            return (
+              <div className="clan" key={c.id}>
+                <div className="row" style={{justifyContent:"space-between",marginBottom:8}}>
+                  <span style={{fontWeight:700,color:col}}>{c.name}</span>
+                  <span className="mono muted" style={{fontSize:12}}>{a.ordered.length} ({c.format}+{a.bench.length})</span>
+                </div>
+                {a.ordered.length===0 ? <div className="muted" style={{fontSize:13}}>Empty.</div> :
+                  a.ordered.map((m,idx)=>{
+                    const starter=idx<a.starters.length, moving=cleanTag(m.clanTag)!==cleanTag(c.tag);
+                    return <div className="roster-line" key={m.tag}>
+                      <span className="mono faint" style={{width:18,fontSize:10,color:starter?col:"var(--faint)"}}>{starter?idx+1:"B"}</span>
+                      <span style={{flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} className={moving?"gold":""}>{m.name}</span>
+                      {m.state==="locked" && <span className="pill" style={{borderColor:col,color:col}}>{m.lockRole==="bench"?"bench":"locked"}</span>}
+                      <span className="mono faint" style={{fontSize:11}}>TH{m.th}</span>
+                    </div>;
+                  })}
+              </div>
+            );
+          })}
+        </div>
+        <div className="grid" style={{gridTemplateColumns:"1fr 1fr"}}>
+          <div>
+            <div className="eyebrow gold" style={{marginBottom:8}}>Move list · {buildMoves(result,clans).length}</div>
+            {renderMoves(result,clans)}
+          </div>
+          <div>
+            <div className="eyebrow" style={{marginBottom:8}}>No slot · {result.unassigned.length}</div>
+            {result.unassigned.length===0
+              ? <p className="muted" style={{fontSize:13}}>Everyone available got a spot.</p>
+              : <div className="row" style={{gap:6}}>{result.unassigned.map(m=><span key={m.tag} className="pill muted">{m.name} <span className="faint mono">TH{m.th}</span></span>)}</div>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function buildMoves(result,clans){
+  const tagOf=id=>cleanTag(clans.find(c=>c.id===id)?.tag||"");
+  const nameOf=id=>clans.find(c=>c.id===id)?.name||"";
+  const moves=[];
+  result.order.forEach(c=>result.assign[c.id].ordered.forEach(m=>{
+    if(cleanTag(m.clanTag)!==tagOf(c.id)) moves.push({name:m.name,th:m.th,from:m.clanName||"no clan",to:nameOf(c.id)});
+  }));
+  return moves;
+}
+function renderMoves(result,clans){
+  const moves=buildMoves(result,clans);
+  if(!moves.length) return <p className="muted" style={{fontSize:13}}>Nobody needs to move — everyone’s already in the right clan.</p>;
+  return <div>{moves.map((mv,i)=>(
+    <div key={i} className="row" style={{gap:6,fontSize:13,padding:"2px 0"}}>
+      <b>{mv.name}</b><span className="faint mono" style={{fontSize:11}}>TH{mv.th}</span>
+      <span className="muted">{mv.from}</span><span className="gold">→</span><span>{mv.to}</span>
+    </div>))}</div>;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
