@@ -69,13 +69,27 @@ const clip = (s,n)=> s.length>n ? s.slice(0,n-1)+"…" : s;
 const thColor = th => th>=18?"#e8b04b": th===17?"#d98c4f": th===16?"#6f97c4":"#8a97a8";
 
 let WEIGHTS = { balance:0.6, relPen:0.6 };
+// War form from real stats (ClashSpot): 70% avg-stars + 30% win-rate, pulled toward a
+// neutral baseline when the sample is small (few attacks shouldn't outrank a proven record).
+function warForm(p){
+  if(!p.warAtk) return null;
+  const stars = (Math.max(0,Math.min(3,p.warStars||0))/3)*100;
+  const raw = 0.70*stars + 0.30*Math.max(0,Math.min(100,p.warWin||0));
+  const conf = Math.min(1, p.warAtk/12);
+  return conf*raw + (1-conf)*60;
+}
 function valueOf(p){
   const thScore = (p.th-13)*10 + Math.min(20,(p.heroes||0)/15);
-  let ratingScore = thScore;
-  if(p.off){
+  const wf = warForm(p);
+  let ratingScore;
+  if(wf!=null){
+    ratingScore = wf;
+  } else if(p.off){
     let base = p.off*25 + (p.diff==="up"?15 : p.diff==="down"?-10 : 0);
     const disc = p.disc==="solid"?1 : p.disc==="ok"?0.85 : p.disc==="flaky"?(1-0.55*WEIGHTS.relPen) : 0.92;
     ratingScore = Math.max(0, base*disc);
+  } else {
+    ratingScore = thScore;
   }
   return (1-WEIGHTS.balance)*thScore + WEIGHTS.balance*ratingScore + (p.th||0)*0.05;
 }
@@ -420,7 +434,7 @@ function App(){
           ? <p className="muted">No players yet. Add a clan tag above and hit <b>Import from clans</b>, or add players one by one.</p>
           : <div style={{overflowX:"auto"}}>
           <table>
-            <thead><tr><th>In</th><th>Player</th><th>Now in</th><th>Assign</th><th>Floor★</th><th>Vs base</th><th>Shows up</th><th>Value</th><th></th></tr></thead>
+            <thead><tr><th>In</th><th>Player</th><th>Now in</th><th>Assign</th><th title="Angrep logget (fra ClashSpot)">⚔ atk</th><th title="Snitt stjerner per angrep">★ snitt</th><th title="3-stjerners rate / win %">Vinn%</th><th>Value</th><th></th></tr></thead>
             <tbody>
               {sortedPlayers.map(p=>{
                 const inFamily = !p.clanTag || configTags.has(cleanTag(p.clanTag));
@@ -437,9 +451,9 @@ function App(){
                         {clans.map(c=><option key={"s"+c.id} value={"S:"+c.id}>▶ {c.name} (start)</option>)}
                         {clans.map(c=><option key={"b"+c.id} value={"B:"+c.id}>⏸ {c.name} (bench)</option>)}
                       </select></td>
-                    <td><Seg value={p.off} bad={p.off===1} options={[{v:1,l:"1"},{v:2,l:"2"},{v:3,l:"3"}]} onChange={v=>editPlayer(p.tag,{off:v||0})}/></td>
-                    <td><Seg value={p.diff} options={[{v:"down",l:"↓"},{v:"mirror",l:"="},{v:"up",l:"↑"}]} onChange={v=>editPlayer(p.tag,{diff:v})}/></td>
-                    <td><Seg value={p.disc} options={[{v:"solid",l:"solid"},{v:"ok",l:"ok"},{v:"flaky",l:"flaky"}]} bad={p.disc==="flaky"} onChange={v=>editPlayer(p.tag,{disc:v})}/></td>
+                    <td><input type="number" min="0" step="1" value={p.warAtk||""} placeholder="–" title="Antall angrep logget" style={{width:52}} className="mono" onChange={e=>editPlayer(p.tag,{warAtk:e.target.value===""?0:Math.max(0,+e.target.value)})}/></td>
+                    <td><input type="number" min="0" max="3" step="0.1" value={p.warStars??""} placeholder="–" title="Snitt stjerner (0–3)" style={{width:52}} className="mono" onChange={e=>editPlayer(p.tag,{warStars:e.target.value===""?0:Math.max(0,Math.min(3,+e.target.value))})}/></td>
+                    <td><input type="number" min="0" max="100" step="0.1" value={p.warWin??""} placeholder="–" title="3-stjerners/win rate %" style={{width:58}} className="mono" onChange={e=>editPlayer(p.tag,{warWin:e.target.value===""?0:Math.max(0,Math.min(100,+e.target.value))})}/></td>
                     <td className="mono" style={{color:valueOf(p)>=55?"var(--gold)":valueOf(p)<30?"var(--red)":"var(--text)"}}>{Math.round(valueOf(p))}</td>
                     <td><button className="sm" onClick={()=>removePlayer(p.tag)}>✕</button></td>
                   </tr>
